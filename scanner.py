@@ -36,6 +36,12 @@ TG_CHAT = os.getenv("TELEGRAM_CHAT_ID", "")
 OUT_DIR = os.getenv("OUT_DIR", "docs")
 HISTORY_DAYS = 90
 
+# Hyperliquid RWA perps (builder-deployed "HIP-3" dexes such as xyz: stocks, commodities, FX, indices)
+HL_ENABLED = os.getenv("HL_ENABLED", "1") == "1"
+HL_DEXES = os.getenv("HL_DEXES", "all")          # "all" or a comma list, e.g. "xyz"
+HL_MIN_BARS = int(os.getenv("HL_MIN_BARS", "45"))  # these markets are young, so allow less history
+HL_API = "https://api.hyperliquid.xyz/info"
+
 # exchanges tried in order; ones blocked from the runner's region are skipped automatically
 EXCHANGES = ["binance", "coinbase", "kraken", "okx", "bybit", "kucoin", "gateio", "bitget", "mexc"]
 QUOTES = ["USDT", "USD", "USDC"]
@@ -185,10 +191,14 @@ def scan(coins, fetch):
         c, f, s = colours(hi, lo)
         ev, days = last_event(c)
         last_date = datetime.fromtimestamp(rows[-1][0] / 1000, timezone.utc).date().isoformat()
+        if ex_id == "hyperliquid":
+            link = f"https://app.hyperliquid.xyz/trade/{pair}"
+        else:
+            link = f"https://www.tradingview.com/chart/?symbol={TV_PREFIX.get(ex_id, ex_id.upper())}:{pair.replace('/', '')}"
         results.append({**coin, "exchange": ex_id, "pair": pair, "close": rows[-1][4], "date": last_date,
                         "colour": COLOUR_NAME[c[-1]], "prev": COLOUR_NAME[c[-2]], "days": days, "event": ev,
-                        "recent": [COLOUR_NAME[x] for x in c[-30:]],
-                        "tv": f"{TV_PREFIX.get(ex_id, ex_id.upper())}:{pair.replace('/', '')}"})
+                        "recent": [COLOUR_NAME[x] for x in c[-30:]], "link": link,
+                        "group": coin.get("group", "crypto")})
         if k % 50 == 0:
             print(f"  scanned {k}/{len(coins)}", flush=True)
     return results, skipped
@@ -211,6 +221,71 @@ def live_fetch_factory(exchanges):
     return fetch
 
 
+# ------------------------------------------------------------------ Hyperliquid RWA perps
+def hl_post(body):
+    for attempt in range(5):
+        r = requests.post(HL_API, json=body, timeout=30)
+        if r.status_code == 429:
+            time.sleep(5 * (attempt + 1))
+            continue
+        r.raise_for_status()
+        return r.json()
+    raise RuntimeError("Hyperliquid rate limit")
+
+
+def hl_markets(crypto_coins):
+    """Active markets on Hyperliquid's builder dexes, minus crypto tokens already in the CoinGecko scan."""
+    if HL_DEXES.strip().lower() == "all":
+        dexes = [d["name"] for d in hl_post({"type": "perpDexs"}) if d and d.get("name")]
+    else:
+        dexes = [d.strip() for d in HL_DEXES.split(",") if d.strip()]
+    crypto = {}
+    for c in crypto_coins:
+        crypto.setdefault(c["symbol"], c["price"])
+    out, dropped = [], []
+    for dex in dexes:
+        try:
+            meta, ctxs = hl_post({"type": "metaAndAssetCtxs", "dex": dex})
+        except Exception as e:
+            print(f"[skip] hyperliquid dex {dex}: {type(e).__name__}", flush=True)
+            continue
+        for u, ctx in zip(meta.get("universe", []), ctxs):
+            if u.get("isDelisted"):
+                continue
+            vol = float(ctx.get("dayNtlVlm") or 0)
+            oi = float(ctx.get("openInterest") or 0)
+            if vol == 0 and oi == 0:
+                continue
+            full = u["name"] if ":" in u["name"] else f"{dex}:{u['name']}"
+            base = full.split(":", 1)[1].upper()
+            mark = float(ctx.get("markPx") or 0)
+            ref = crypto.get(base)
+            if ref and mark and abs(mark / ref - 1) <= PRICE_TOLERANCE:
+                dropped.append(full)        # a crypto token, already covered by the CoinGecko scan
+                continue
+            out.append({"id": "hl:" + full, "name": full, "symbol": full, "price": mark, "dex": dex,
+                        "vol": vol, "group": "rwa"})
+        time.sleep(0.5)
+    out.sort(key=lambda m: -m["vol"])
+    for i, m in enumerate(out, 1):
+        m["rank"] = i                        # rank by 24h volume
+    print(f"hyperliquid: {len(out)} RWA markets on dexes {dexes}; dropped as crypto: {dropped}", flush=True)
+    return out
+
+
+def hl_fetch(coin):
+    now = int(time.time() * 1000)
+    data = hl_post({"type": "candleSnapshot", "req": {"coin": coin["symbol"], "interval": "1d",
+                                                      "startTime": now - 420 * 86400000, "endTime": now}})
+    today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000
+    rows = [[int(c["t"]), float(c["o"]), float(c["h"]), float(c["l"]), float(c["c"]), float(c["v"])]
+            for c in data if int(c["t"]) < today]                 # drop the still-open candle
+    rows.sort(key=lambda r: r[0])
+    if len(rows) < HL_MIN_BARS:
+        return None
+    return "hyperliquid", coin["symbol"], rows
+
+
 # ------------------------------------------------------------------ outputs
 def update_history(results, path):
     hist = []
@@ -221,7 +296,8 @@ def update_history(results, path):
     for r in results:
         if r["event"] and (r["date"], r["id"], r["event"]) not in seen:
             hist.append({"date": r["date"], "id": r["id"], "symbol": r["symbol"], "name": r["name"],
-                         "rank": r["rank"], "event": r["event"], "close": r["close"], "tv": r["tv"]})
+                         "rank": r["rank"], "event": r["event"], "close": r["close"], "link": r["link"],
+                         "group": r["group"]})
     cutoff = (datetime.now(timezone.utc) - timedelta(days=HISTORY_DAYS)).date().isoformat()
     hist = sorted([h for h in hist if h["date"] >= cutoff], key=lambda h: (h["date"], h["rank"] or 9999), reverse=True)
     with open(path, "w") as fh:
@@ -229,21 +305,32 @@ def update_history(results, path):
     return hist
 
 
+GROUP_LABEL = {"crypto": "CoinGecko top coins", "rwa": "Hyperliquid RWA perps"}
+
+
 def telegram_digest(results, skipped_n, run_date):
+    n_c = sum(r["group"] == "crypto" for r in results)
+    n_r = sum(r["group"] == "rwa" for r in results)
     lines = [f"<b>Ribbon scan, daily close {run_date} (UTC)</b>",
-             f"{len(results)} coins scanned, {skipped_n} skipped (no exchange data)"]
+             f"{n_c} coins + {n_r} Hyperliquid RWA perps scanned, {skipped_n} skipped"]
     any_hit = False
     for ev in ALERT_EVENTS:
-        hits = sorted([r for r in results if r["event"] == ev], key=lambda r: r["rank"] or 9999)
         lines.append("")
-        lines.append(f"<b>{html.escape(EVENT_LABEL.get(ev, ev))}: {len(hits)}</b>")
-        for r in hits:
-            any_hit = True
-            url = f"https://www.tradingview.com/chart/?symbol={r['tv']}"
-            lines.append(f"• <a href=\"{url}\">{html.escape(r['symbol'])}</a> #{r['rank']} "
-                         f"{html.escape(r['name'])}, close {fmt_price(r['close'])} ({r['exchange']})")
-        if not hits:
-            lines.append("none")
+        lines.append(f"<b>{html.escape(EVENT_LABEL.get(ev, ev))}</b>")
+        for grp in ("crypto", "rwa"):
+            if grp == "rwa" and not n_r:
+                continue
+            hits = sorted([r for r in results if r["event"] == ev and r["group"] == grp],
+                          key=lambda r: r["rank"] or 9999)
+            lines.append(f"<i>{GROUP_LABEL[grp]}: {len(hits)}</i>")
+            for r in hits:
+                any_hit = True
+                if grp == "rwa":
+                    lines.append(f"• <a href=\"{r['link']}\">{html.escape(r['symbol'])}</a>, "
+                                 f"close {fmt_price(r['close'])}")
+                else:
+                    lines.append(f"• <a href=\"{r['link']}\">{html.escape(r['symbol'])}</a> #{r['rank']} "
+                                 f"{html.escape(r['name'])}, close {fmt_price(r['close'])} ({r['exchange']})")
     if DASHBOARD_URL:
         lines += ["", f"<a href=\"{DASHBOARD_URL}\">Open dashboard</a>"]
     return "\n".join(lines), any_hit
@@ -281,7 +368,8 @@ def fmt_price(p):
 
 def build_dashboard(results, skipped, hist, run_date, path):
     data = {"run_date": run_date, "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
-            "rows": results, "skipped": [{"symbol": s["symbol"], "name": s["name"], "rank": s["rank"]} for s in skipped],
+            "rows": results, "skipped": [{"symbol": s["symbol"], "name": s["name"], "rank": s["rank"],
+                         "group": s.get("group", "crypto")} for s in skipped],
             "history": hist, "labels": EVENT_LABEL}
     with open(os.path.join(os.path.dirname(path), "data.json"), "w") as fh:
         json.dump(data, fh)
@@ -293,7 +381,7 @@ def build_dashboard(results, skipped, hist, run_date, path):
         fh.write(tpl.replace("/*__DATA__*/null", payload))
 
 
-def main(fetch=None, coins=None):
+def main(fetch=None, coins=None, hl=None, hl_fetch_fn=None):
     os.makedirs(OUT_DIR, exist_ok=True)
     if coins is None:
         coins = top_coins(TOP_N)
@@ -304,6 +392,14 @@ def main(fetch=None, coins=None):
             sys.exit("No exchange reachable")
         fetch = live_fetch_factory(exchanges)
     results, skipped = scan(coins, fetch)
+    if HL_ENABLED:
+        try:
+            rwa = hl_markets(coins) if hl is None else hl
+            r2, s2 = scan(rwa, hl_fetch if hl_fetch_fn is None else hl_fetch_fn)
+            results += r2
+            skipped += s2
+        except Exception as e:
+            print(f"Hyperliquid scan failed: {type(e).__name__}: {e}", flush=True)
     if not results:
         sys.exit("No results")
     run_date = max(r["date"] for r in results)

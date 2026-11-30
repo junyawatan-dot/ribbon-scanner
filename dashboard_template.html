@@ -41,13 +41,14 @@
 </head>
 <body>
 <header>
-  <h1>Ribbon scanner — CoinGecko top coins, daily close</h1>
+  <h1>Ribbon scanner — CoinGecko top coins + Hyperliquid RWA perps, daily close</h1>
   <div class="sub" id="sub"></div>
 </header>
 <div class="wrap">
   <div class="cards" id="cards"></div>
   <div class="bar">
-    <input id="q" placeholder="Search coin…" size="22">
+    <select id="grp"><option value="">All markets</option><option value="crypto">CoinGecko top coins</option><option value="rwa">Hyperliquid RWA perps</option></select>
+    <input id="q" placeholder="Search…" size="22">
     <select id="colour"><option value="">All colours</option><option>gold</option><option>blue</option><option>grey</option></select>
     <select id="event"><option value="">Any event today</option><option value="__any">Has an event today</option></select>
     <span class="sub" id="count"></span>
@@ -70,15 +71,18 @@
   <div class="scroll"><table id="hist"><thead><tr><th>Date</th><th>#</th><th>Coin</th><th>Event</th><th>Close</th></tr></thead><tbody></tbody></table></div>
 
   <p class="note" id="skipped"></p>
-  <p class="note">Colours approximate the Larsson Line with 15/19/25/29 smoothed moving averages of the high/low midpoint. Gold = fast above slow and ordered, blue = fast below slow and ordered, grey = mixed. Signals are untested on most of these coins and are not financial advice.</p>
+  <p class="note">Colours approximate the Larsson Line with 15/19/25/29 smoothed moving averages of the high/low midpoint. Hyperliquid RWA perps (stocks, commodities, FX, indices) use Hyperliquid's own daily candles, which run 7 days a week, so colours can differ from a weekday-only stock chart. Gold = fast above slow and ordered, blue = fast below slow and ordered, grey = mixed. Signals are untested on most of these coins and are not financial advice.</p>
 </div>
 <script>
 const D = /*__DATA__*/null;
 const L = D.labels;
 const fmt = p => p == null ? "-" : p >= 100 ? p.toLocaleString(undefined,{maximumFractionDigits:2}) : p >= 1 ? p.toFixed(4) : Number(p.toPrecision(4)).toString();
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const tv = r => `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(r.tv)}`;
-document.getElementById("sub").textContent = `Daily close ${D.run_date} UTC · updated ${D.generated} · ${D.rows.length} coins`;
+const tv = r => r.link || `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(r.tv)}`;
+const grpOf = r => r.group || "crypto";
+const G = () => document.getElementById("grp").value;
+const nR = D.rows.filter(r => grpOf(r) === "rwa").length;
+document.getElementById("sub").textContent = `Daily close ${D.run_date} UTC · updated ${D.generated} · ${D.rows.length - nR} coins + ${nR} Hyperliquid RWA perps`;
 
 const evSel = document.getElementById("event"), hevSel = document.getElementById("hev");
 for (const [k, v] of Object.entries(L)) { evSel.add(new Option(v, k)); hevSel.add(new Option(v, k)); }
@@ -91,7 +95,8 @@ const cards = [
 ];
 function renderCards() {
   document.getElementById("cards").innerHTML = cards.map(([k, l]) => {
-    const n = k.startsWith("c:") ? D.rows.filter(r => r.colour === k.slice(2)).length : D.rows.filter(r => r.event === k).length;
+    const base = D.rows.filter(r => !G() || grpOf(r) === G());
+    const n = k.startsWith("c:") ? base.filter(r => r.colour === k.slice(2)).length : base.filter(r => r.event === k).length;
     return `<div class="card ${cardFilter===k?"active":""}" data-k="${k}"><div class="n">${n}</div><div class="l">${l}</div></div>`;
   }).join("");
   document.querySelectorAll(".card").forEach(c => c.onclick = () => {
@@ -104,14 +109,14 @@ function renderCards() {
 function render() {
   const q = document.getElementById("q").value.trim().toLowerCase();
   const col = document.getElementById("colour").value, ev = evSel.value;
-  let rows = D.rows.filter(r =>
+  let rows = D.rows.filter(r => (!G() || grpOf(r) === G()) &&
     (!q || r.symbol.toLowerCase().includes(q) || r.name.toLowerCase().includes(q)) &&
     (!col || r.colour === col) && (!ev || (ev === "__any" ? r.event : r.event === ev)));
   rows.sort((a, b) => { const x = a[sortK] ?? "", y = b[sortK] ?? ""; return (x > y ? 1 : x < y ? -1 : 0) * sortDir; });
   document.getElementById("count").textContent = `${rows.length} shown`;
   document.querySelector("#tbl tbody").innerHTML = rows.map(r => `<tr>
-    <td class="num">${r.rank ?? ""}</td>
-    <td><a href="${tv(r)}" target="_blank" rel="noopener"><b>${esc(r.symbol)}</b></a> <span class="sub">${esc(r.name)}</span></td>
+    <td class="num">${grpOf(r) === "rwa" ? "" : (r.rank ?? "")}</td>
+    <td><a href="${tv(r)}" target="_blank" rel="noopener"><b>${esc(r.symbol)}</b></a> ${grpOf(r) === "rwa" ? `<span class="pill grey">RWA</span>` : `<span class="sub">${esc(r.name)}</span>`}</td>
     <td><span class="pill ${r.colour}">${r.colour}</span></td>
     <td class="num">${r.days}</td>
     <td class="ev">${r.event ? esc(L[r.event]) : ""}</td>
@@ -121,9 +126,9 @@ function render() {
 }
 function renderHist() {
   const ev = hevSel.value;
-  const h = D.history.filter(x => !ev || x.event === ev);
-  document.querySelector("#hist tbody").innerHTML = h.length ? h.map(x => `<tr><td>${x.date}</td><td class="num">${x.rank ?? ""}</td>
-    <td><a href="${tv(x)}" target="_blank" rel="noopener"><b>${esc(x.symbol)}</b></a> <span class="sub">${esc(x.name)}</span></td>
+  const h = D.history.filter(x => (!ev || x.event === ev) && (!G() || grpOf(x) === G()));
+  document.querySelector("#hist tbody").innerHTML = h.length ? h.map(x => `<tr><td>${x.date}</td><td class="num">${grpOf(x) === "rwa" ? "" : (x.rank ?? "")}</td>
+    <td><a href="${tv(x)}" target="_blank" rel="noopener"><b>${esc(x.symbol)}</b></a> ${grpOf(x) === "rwa" ? `<span class="pill grey">RWA</span>` : `<span class="sub">${esc(x.name)}</span>`}</td>
     <td class="ev">${esc(L[x.event] || x.event)}</td><td class="num">${fmt(x.close)}</td></tr>`).join("")
     : `<tr><td colspan="5" class="sub">No flips recorded yet. History builds up one day at a time.</td></tr>`;
 }
@@ -131,6 +136,7 @@ document.querySelectorAll("#tbl th[data-k]").forEach(th => th.onclick = () => {
   const k = th.dataset.k; sortDir = sortK === k ? -sortDir : 1; sortK = k; render();
 });
 ["q", "colour"].forEach(id => document.getElementById(id).oninput = () => { cardFilter = ""; renderCards(); render(); });
+document.getElementById("grp").onchange = () => { renderCards(); render(); renderHist(); };
 evSel.onchange = () => { cardFilter = ""; renderCards(); render(); };
 hevSel.onchange = renderHist;
 if (D.skipped.length) document.getElementById("skipped").textContent =
