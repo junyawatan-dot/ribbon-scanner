@@ -1,0 +1,49 @@
+name: Hyperliquid 1m scalp alerts
+on:
+  schedule:
+    - cron: '2-57/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      live:
+        description: Send qualifying setups to Telegram
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: ['scalp/**', '.github/workflows/hl-scalp.yml']
+permissions:
+  contents: read
+concurrency:
+  group: hyperliquid-scalp
+  cancel-in-progress: false
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scalp
+      - uses: actions/cache/restore@v4
+        with:
+          path: .scalp-state
+          key: hl-scalp-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: hl-scalp-v1-
+      - name: Check Telegram access and scan closed bars
+        id: scan
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          LIVE: ${{ github.event_name == 'schedule' || inputs.live }}
+        run: |
+          if [ "$LIVE" = true ]; then
+            python3 scalp/scan.py --live
+          else
+            python3 scalp/scan.py
+          fi
+      - uses: actions/cache/save@v4
+        if: steps.scan.outputs.sent == 'true'
+        with:
+          path: .scalp-state
+          key: hl-scalp-v1-${{ github.run_id }}-${{ github.run_attempt }}
