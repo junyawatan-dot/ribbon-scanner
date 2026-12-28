@@ -1,6 +1,6 @@
 # Hyperliquid scalp alerts
 
-The [workflow](../.github/workflows/hl-scalp.yml) runs at minutes 02, 07, 12 and so on every hour, including weekends. GitHub can delay or skip scheduled runs. This bot reads public data and never places orders. It is independent of the daily ribbon scan.
+The [workflow](../.github/workflows/hl-scalp.yml) requests a start every five minutes. Each scheduled worker scans up to 12 times at five-minute intervals. Concurrency permits only one active worker and GitHub may replace pending jobs. This reduces gaps if the scheduler is delayed. Cancel any running worker as well as disabling the schedule to stop immediately. GitHub can delay or skip scheduled runs. This bot reads public data and never places orders. It is independent of the daily ribbon scan.
 
 ## Selection
 
@@ -15,6 +15,6 @@ These filters are heuristics. They do not estimate a win rate or account for ind
 
 ## Operation
 
-Use the repository secrets TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID. The bot needs access to the destination chat. Pushes affecting this scanner and manual runs default to a dry run that checks Telegram getChat and scans live markets without sending. Only scheduled runs or manual runs with live selected can send. Inspect the scan summary in Actions. Disable the Hyperliquid workflow in Actions to pause alerts.
+Use the repository secrets TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID. The bot needs access to the destination chat. Pushes affecting this scanner and manual runs default to a dry run that scans live markets without sending. Scheduled runs, the initial recovery deployment and manual runs with live selected can send. Empty scans do not call Telegram. Inspect the scan summary in Actions. Disable the Hyperliquid workflow in Actions to pause alerts.
 
 Run offline tests with `python3 -m unittest discover -s scalp`. Requires Python 3.11+ and system timezone data.

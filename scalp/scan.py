@@ -168,7 +168,8 @@ def message(x):
 
 
 def main(live):
-    telegram("getChat")
+    if live and "GITHUB_ACTIONS" in os.environ and not all(os.getenv(k) for k in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID")):
+        raise RuntimeError("Missing Telegram credentials")
     coins, total = markets()
     if not coins:
         raise RuntimeError("No liquid markets returned")
@@ -213,6 +214,7 @@ def main(live):
     if picks and live:
         telegram("sendMessage", text="\n\n".join(map(message,picks)),
                  disable_web_page_preview=True)
+        print("Telegram accepted the setup alert")
         state.update({x["coin"]:now() for x in picks})
         STATE.parent.mkdir(exist_ok=True)
         STATE.write_text(json.dumps({k:v for k,v in state.items() if now()-v < COOLDOWN}))

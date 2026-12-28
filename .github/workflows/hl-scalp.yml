@@ -1,7 +1,7 @@
 name: Hyperliquid 1m scalp alerts
 on:
   schedule:
-    - cron: '2-57/5 * * * *'
+    - cron: '*/5 * * * *'
   workflow_dispatch:
     inputs:
       live:
@@ -19,7 +19,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,31 +30,36 @@ jobs:
           path: .scalp-state
           key: hl-scalp-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: hl-scalp-v1-
-      - name: Verify one approved Telegram delivery
-        if: github.event_name == 'push' && github.event.before == '3e6d01ab33a033fa051036604a3ab6cffa1e6879' && github.run_attempt == 1
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: |
-          python3 - <<'PY'
-          from scalp.scan import telegram
-          telegram("sendMessage", text="TEST ONLY — Hyperliquid 1m scanner. Telegram delivery check from GitHub Actions. This is not a trade signal.")
-          print("Telegram accepted the test message.")
-          PY
-      - name: Check Telegram access and scan closed bars
+      - name: Scan closed bars
         id: scan
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          LIVE: ${{ github.event_name == 'schedule' || inputs.live || (github.event_name == 'push' && github.event.before == '3e6d01ab33a033fa051036604a3ab6cffa1e6879' && github.run_attempt == 1) }}
+          LIVE: ${{ github.event_name == 'schedule' || inputs.live || (github.event_name == 'push' && github.event.before == '0cd5a7b1631d29a5215b31befbf3e7a6e2d9b392') }}
         run: |
           if [ "$LIVE" = true ]; then
-            python3 scalp/scan.py --live
+            echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
+            python3 -u scalp/scan.py --live
           else
             python3 scalp/scan.py
           fi
+      - name: Continue five-minute scans while scheduled starts may be delayed
+        id: repeat
+        if: steps.scan.outputs.started && github.event_name != 'workflow_dispatch'
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          STARTED: ${{ steps.scan.outputs.started }}
+        run: |
+          for i in {1..11}; do
+            wait_for=$((STARTED + i * 300 - $(date +%s)))
+            if (( wait_for < -60 )); then continue; fi
+            if (( wait_for > 0 )); then sleep "$wait_for"; fi
+            date -u
+            python3 -u scalp/scan.py --live
+          done
       - uses: actions/cache/save@v4
-        if: steps.scan.outputs.sent == 'true'
+        if: always() && (steps.scan.outputs.sent == 'true' || steps.repeat.outputs.sent == 'true')
         with:
           path: .scalp-state
           key: hl-scalp-v1-${{ github.run_id }}-${{ github.run_attempt }}
