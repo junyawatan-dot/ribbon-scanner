@@ -30,12 +30,23 @@ jobs:
           path: .scalp-state
           key: hl-scalp-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: hl-scalp-v1-
+      - name: Verify one approved Telegram delivery
+        if: github.event_name == 'push' && github.event.before == '3e6d01ab33a033fa051036604a3ab6cffa1e6879' && github.run_attempt == 1
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python3 - <<'PY'
+          from scalp.scan import telegram
+          telegram("sendMessage", text="TEST ONLY — Hyperliquid 1m scanner. Telegram delivery check from GitHub Actions. This is not a trade signal.")
+          print("Telegram accepted the test message.")
+          PY
       - name: Check Telegram access and scan closed bars
         id: scan
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          LIVE: ${{ github.event_name == 'schedule' || inputs.live }}
+          LIVE: ${{ github.event_name == 'schedule' || inputs.live || (github.event_name == 'push' && github.event.before == '3e6d01ab33a033fa051036604a3ab6cffa1e6879' && github.run_attempt == 1) }}
         run: |
           if [ "$LIVE" = true ]; then
             python3 scalp/scan.py --live
