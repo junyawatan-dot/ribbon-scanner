@@ -35,7 +35,7 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          LIVE: ${{ github.event_name == 'schedule' || inputs.live || (github.event_name == 'push' && github.event.before == '0cd5a7b1631d29a5215b31befbf3e7a6e2d9b392') }}
+          LIVE: ${{ github.event_name == 'schedule' || inputs.live || (github.event_name == 'push' && github.event.before == '2115e4516580354526aceef7f37c088cea7cafc9') }}
         run: |
           if [ "$LIVE" = true ]; then
             echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"

@@ -77,11 +77,9 @@ def markets():
 
 def indicators(prices):
     gain = loss = 0.
-    fast = slow = prices[0]
+
     rows = []
     for i, p in enumerate(prices):
-        fast += (p-fast)*2/11
-        slow += (p-slow)*2/35
         if i:
             diff = p-prices[i-1]
             n = min(i, 14)
@@ -90,7 +88,7 @@ def indicators(prices):
         rsi = 100*gain/(gain+loss) if gain+loss else 50
         short = statistics.fmean(prices[max(0, i-9):i+1])
         long = statistics.fmean(prices[max(0, i-33):i+1])
-        rows.append((rsi, short-long, fast-slow, short, long))
+        rows.append((rsi, short-long, short, long))
     return rows
 
 
@@ -103,36 +101,33 @@ def signal(coin, candles, end):
     close = [float(b["c"]) for b in bars]
     vol = [float(b["v"]) for b in bars]
     ind = indicators(close)
-    rsi, sma, ema, fast, slow = ind[-1]
-    side = 1 if sma > 0 else -1
-    if side*ema <= 0 or side*(close[-1]-fast) <= 0:
+    # Only a closed 10/34 SMA crossover creates an event.
+    side = 1 if ind[-1][1] > 0 else -1
+    confirm = next((i for i in range(len(bars)-1, len(bars)-7, -1)
+                    if side*ind[i][1] > 0 >= side*ind[i-1][1]), None)
+    if confirm is None or ind[-1][1] == 0:
         return
-    if not 2 <= side*(rsi-50) <= 17:
-        return
-    def cross(column):
-        return next((i for i in range(len(bars)-1, len(bars)-11, -1)
-                     if side*ind[i][column] > 0 >= side*ind[i-1][column]), None)
-    a, b = cross(1), cross(2)
-    if a is None or b is None or abs(a-b) > 5 or len(bars)-1-max(a,b) > 5:
-        return
-    first, confirm = sorted([a,b])
-    prior = [v[0] for v in ind[first-30:first]]
-    extreme = min(prior) if side == 1 else max(prior)
+    # Freeze qualification at the crossover. RSI on that bar is display only.
+    prior = range(confirm-15, confirm)
+    hit = min(prior, key=lambda i: (side*ind[i][0], -i))
+    extreme = ind[hit][0]
     if side*(50-extreme) < 20:
         return
-    base = statistics.median(vol[first-20:first])
+    rsi, _, fast, slow = ind[confirm]
+    base = statistics.median(vol[confirm-22:confirm-2])
     if base <= 0:
         return
-    burst = max((vol[i] for i in range(first, len(bars))
+    burst = max((vol[i] for i in range(confirm-2, confirm+1)
                  if side*(close[i]-float(bars[i]["o"])) > 0), default=0)/base
     if burst < 1.5:
         return
     atr = statistics.fmean(max(float(bars[i]["h"]),close[i-1]) -
                            min(float(bars[i]["l"]),close[i-1]) for i in range(-14,0))
-    if atr <= 0 or abs(close[-1]-fast) > 1.25*atr:
+    if atr <= 0 or abs(close[-1]-close[confirm]) > 1.25*atr:
         return
     return dict(coin=coin, side=side, extreme=extreme, rsi=rsi, fast=fast,
                 slow=slow, atr=atr, burst=burst, price=close[-1],
+                rsi_time=bars[hit]["t"]+MIN, cross_price=close[confirm],
                 confirmed=bars[confirm]["t"]+MIN, end=end)
 
 
@@ -147,10 +142,10 @@ def check_book(item, book, at):
     spread = (ask-bid)/mid
     depth = min(sum(float(x["px"])*float(x["sz"]) for x in levels
                     if abs(float(x["px"])/mid-1) <= .001) for levels in (bids,asks))
-    atr, side = item["atr"], item["side"]
+    atr = item["atr"]
     if not 0 <= spread <= MAX_SPREAD or depth < 10_000 or atr/mid < max(.0007, 4*spread):
         return
-    if not 0 < side*(mid-item["fast"]) <= 1.25*atr or abs(mid-item["price"]) > atr:
+    if abs(mid-item["cross_price"]) > 1.25*atr or abs(mid-item["price"]) > atr:
         return
     score = min(4,item["burst"]) + abs(50-item["extreme"])/10 - (at-item["confirmed"])/MIN*.45 - spread*2000
     return dict(item, mid=mid, score=score, spread=spread)
@@ -158,12 +153,17 @@ def check_book(item, book, at):
 
 def message(x):
     coin = x["coin"]
-    direction = "LONG" if x["side"] == 1 else "SHORT"
-    stamp = datetime.fromtimestamp(x["confirmed"]/1000, ET).strftime("%H:%M ET")
-    return (f"{direction} {coin} | 1m | {stamp}\n"
-            f"RSI14 {x['extreme']:.1f} → {x['rsi']:.1f} · volume {x['burst']:.1f}×\n"
-            f"10/34 SMA + EMA confirmed · mid {x['mid']:.6g}\n"
-            f"Watch SMA10 retest {x['fast']:.6g} · invalidate on close through SMA34 {x['slow']:.6g}\n"
+    bullish = x["side"] == 1
+    direction = "BULLISH" if bullish else "BEARISH"
+    move = "above" if bullish else "below"
+    zone = "oversold" if bullish else "overbought"
+    def stamp(ms):
+        return datetime.fromtimestamp(ms/1000, ET).strftime("%H:%M ET")
+    return (f"{direction} CROSS · {coin} · 1m\n"
+            f"{stamp(x['rsi_time'])} RSI14 {x['extreme']:.1f} ({zone})\n"
+            f"{stamp(x['confirmed'])} SMA10 crossed {move} SMA34\n"
+            f"SMA10 {x['fast']:.7g} · SMA34 {x['slow']:.7g} · RSI at cross {x['rsi']:.1f}\n"
+            f"Mid {x['mid']:.6g} · volume {x['burst']:.1f}×\n"
             f"Spread {x['spread']*100:.3f}% · https://app.hyperliquid.xyz/trade/{urllib.parse.quote(coin, safe=':')}")
 
 
